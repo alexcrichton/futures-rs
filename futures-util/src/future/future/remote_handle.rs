@@ -34,6 +34,11 @@ use crate::future::{CatchUnwind, FutureExt};
 /// must be careful with regard to unwind safety because the thread in which the future
 /// is polled will keep running after the panic and the thread running the [RemoteHandle]
 /// will unwind.
+///
+/// ## Cancellation
+///
+/// [`Remote`] is not cancel-safe: if it is dropped before the remote future
+/// completes, polling this handle panics instead of returning a value.
 #[must_use = "dropping a remote handle cancels the underlying future"]
 #[derive(Debug)]
 #[cfg_attr(docsrs, doc(cfg(feature = "channel")))]
@@ -60,8 +65,15 @@ impl<T: 'static> Future for RemoteHandle<T> {
             Ok(Ok(output)) => Poll::Ready(output),
             // the remote future panicked.
             Ok(Err(e)) => panic::resume_unwind(e),
-            // The oneshot sender was dropped.
-            Err(e) => panic::resume_unwind(Box::new(e)),
+            // The oneshot sender was dropped, meaning the `Remote` was
+            // dropped before the remote future completed. Do not resume an
+            // unwind with the `Canceled` error: it is not a panic payload,
+            // so that would abort the process with an empty (silent) panic.
+            // Panic with an explicit message instead.
+            Err(_) => panic!(
+                "polling `RemoteHandle` after its `Remote` was dropped: \
+                 the remote future was cancelled before completing"
+            ),
         }
     }
 }
